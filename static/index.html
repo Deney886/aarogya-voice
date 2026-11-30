@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aarogya Voice</title>
+<style>
+  :root { --bg:#f4f8f6; --card:#fff; --ink:#12332a; --accent:#0f7b5f; --warn:#c0392b; --muted:#5d7a70; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Noto Sans","Noto Sans Devanagari","Noto Sans Telugu",sans-serif;
+         background:var(--bg); color:var(--ink); display:flex; flex-direction:column; min-height:100vh; }
+  header { padding:16px 20px; background:var(--accent); color:#fff; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; font-size:13px; opacity:.9; }
+  main { flex:1; width:100%; max-width:640px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .langs { display:flex; gap:8px; }
+  .langs button { flex:1; padding:10px; border:2px solid var(--accent); background:#fff; color:var(--accent);
+                  border-radius:10px; font-size:16px; cursor:pointer; }
+  .langs button.on { background:var(--accent); color:#fff; }
+  #log { flex:1; min-height:200px; background:var(--card); border-radius:14px; padding:12px; overflow-y:auto;
+         display:flex; flex-direction:column; gap:8px; max-height:50vh; }
+  .b { padding:10px 12px; border-radius:12px; max-width:85%; line-height:1.4; font-size:17px; }
+  .bot { background:#e3f3ec; align-self:flex-start; }
+  .me { background:#fdf0d5; align-self:flex-end; }
+  .alert { background:#fde8e6; border:2px solid var(--warn); }
+  #mic { align-self:center; width:120px; height:120px; border-radius:50%; border:none; background:var(--accent);
+         color:#fff; font-size:44px; cursor:pointer; box-shadow:0 6px 18px rgba(15,123,95,.4); }
+  #mic.listen { background:var(--warn); animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { transform:scale(1.06); } }
+  #status { text-align:center; color:var(--muted); min-height:20px; font-size:14px; }
+  form { display:flex; gap:8px; }
+  input[type=text] { flex:1; padding:12px; font-size:16px; border:1px solid #b9cfc6; border-radius:10px; }
+  form button, .row button { padding:12px 16px; border:none; border-radius:10px; background:var(--accent); color:#fff; font-size:15px; cursor:pointer; }
+  .row { display:flex; justify-content:space-between; align-items:center; font-size:14px; color:var(--muted); }
+  .row button { background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  small.disc { color:var(--muted); text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🩺 Aarogya Voice · आरोग्य वॉइस · ఆరోగ్య వాయిస్</h1>
+  <p>Speak your symptoms. Get advice. Book a health-centre visit. No typing needed.</p>
+</header>
+<main>
+  <div class="langs" id="langs">
+    <button data-l="en" class="on">English</button>
+    <button data-l="hi">हिन्दी</button>
+    <button data-l="te">తెలుగు</button>
+  </div>
+  <div id="log" aria-live="polite"></div>
+  <button id="mic" aria-label="Tap and speak">🎤</button>
+  <div id="status"></div>
+  <form id="f">
+    <input type="text" id="t" placeholder="Or type here (if the mic is unavailable)" autocomplete="off">
+    <button>Send</button>
+  </form>
+  <div class="row">
+    <label><input type="checkbox" id="auto" checked> Hands-free: listen again after reply</label>
+    <button id="reset" type="button">Reset</button>
+  </div>
+  <small class="disc">Demo only. Not a medical diagnosis. In an emergency call 108.</small>
+</main>
+<script>
+const LOCALE = { en: "en-IN", hi: "hi-IN", te: "te-IN" };
+let lang = "en", sid = null, stage = "symptom", busy = false, rec = null, listening = false;
+const $ = id => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function add(text, who, alert) {
+  const d = document.createElement("div");
+  d.className = "b " + who + (alert ? " alert" : "");
+  d.textContent = text;
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function speak(text, lg, done) {
+  if (!("speechSynthesis" in window)) { done && done(); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = LOCALE[lg] || "en-IN";
+  const v = speechSynthesis.getVoices().find(x => x.lang.replace("_", "-").startsWith(u.lang))
+         || speechSynthesis.getVoices().find(x => x.lang.startsWith(lg));
+  if (v) u.voice = v;
+  u.rate = 0.95;
+  u.onend = () => done && done();
+  u.onerror = () => done && done();
+  speechSynthesis.speak(u);
+}
+
+async function turn(payload) {
+  busy = true;
+  $("status").textContent = "…";
+  try {
+    const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sid, lang, ...payload }) });
+    const j = await r.json();
+    sid = j.session_id; stage = j.stage;
+    if (j.lang && j.lang !== lang) setLang(j.lang, true);
+    add(j.reply, "bot", j.level === "emergency");
+    $("status").textContent = "";
+    const finished = stage === "done" || stage === "ended";
+    speak(j.reply, j.lang || lang, () => {
+      busy = false;
+      if (!finished && $("auto").checked) listen();
+    });
+  } catch (e) {
+    busy = false;
+    $("status").textContent = "Server not reachable";
+  }
+}
+
+function listen() {
+  if (!SR) { $("status").textContent = "Voice input needs Chrome or Edge. You can type instead."; return; }
+  if (listening || busy) return;
+  rec = new SR();
+  rec.lang = LOCALE[lang];
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  rec.onstart = () => { listening = true; $("mic").classList.add("listen"); $("status").textContent = "Listening…"; };
+  rec.onend = () => { listening = false; $("mic").classList.remove("listen"); if (!busy) $("status").textContent = ""; };
+  rec.onerror = e => { $("status").textContent = e.error === "not-allowed" ? "Please allow the microphone." : "Didn't catch that, tap the mic."; };
+  rec.onresult = e => {
+    const text = e.results[0][0].transcript;
+    add(text, "me");
+    turn({ text });
+  };
+  try { rec.start(); } catch (e) {}
+}
+
+function setLang(l, silent) {
+  lang = l;
+  document.querySelectorAll("#langs button").forEach(b => b.classList.toggle("on", b.dataset.l === l));
+  if (!silent && stage === "symptom" && !sid) return;
+}
+
+function start() {
+  $("log").innerHTML = ""; sid = null; stage = "symptom";
+  turn({ start: true });
+}
+
+document.querySelectorAll("#langs button").forEach(b => b.onclick = () => { setLang(b.dataset.l); start(); });
+$("mic").onclick = () => { speechSynthesis.cancel(); busy = false; listening ? rec.stop() : listen(); };
+$("f").onsubmit = e => { e.preventDefault(); const t = $("t").value.trim(); if (!t) return; $("t").value = ""; add(t, "me"); turn({ text: t }); };
+$("reset").onclick = start;
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => {};
+start();
+</script>
+</body>
+</html>
